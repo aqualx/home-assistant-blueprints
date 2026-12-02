@@ -9,15 +9,9 @@ jobs:
   yamllint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - name: Install yamllint
+        run: pip install --quiet yamllint
       - name: Lint blueprints
-        uses: ibiqlik/action-yamllint@v3
-        with:
-          file_or_dir: blueprints/
-          config_data: |
-            extends: default
-            rules:
-              line-length: disable
-              document-start: disable
-              truthy:
-                allowed-values: ['true', 'false', 'on', 'off']
+        run: >-
+          yamllint -d "{extends: default, rules: {line-length: disable, document-start: disable, truthy: {allowed-values: ['true', 'false', 'on', 'off']}}}" blueprints/
