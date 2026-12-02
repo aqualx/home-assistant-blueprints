@@ -1,0 +1,1146 @@
+blueprint:
+  name: "Hallway Motion-Activated Lighting with Grace Turn-Off (Day/Night, Dim Warning & Silent Z2M Reset)"
+  description: >-
+    Motion-activated hallway lighting with configurable day/night schedules,
+    per-mode lamp selection (one or both lamps at night), optional illuminance
+    (lux) gating, optional bypass switch, smooth dim warning with wave-to-recover
+    grace period, manual-off lockout, and race-free Zigbee2MQTT silent brightness
+    reset while OFF.
+  domain: automation
+  source_url: https://github.com/aqualx/home-assistant-blueprints/blob/main/blueprints/automation/hallway_motion_lighting/hallway_motion_lighting.yaml
+  input:
+    target_lights:
+      name: Target Hallway Lights
+      description: >-
+        All hallway lights managed by this automation (e.g. light.entrance and
+        light.hallway).
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+    night_lights:
+      name: Night Mode Lights (Optional)
+      description: >-
+        Optional subset of Target Hallway Lights to turn on when motion triggers
+        during night mode (e.g. only light.hallway, or both lamps). Leave empty
+        to use all Target Hallway Lights at night.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+    motion_sensors:
+      name: Motion / Occupancy Sensors
+      description: >-
+        One or more motion/occupancy sensors (e.g. Shelly BTHome
+        binary_sensor.hallway_bthome_sensor_183e_motion or Zigbee2MQTT
+        binary_sensor.0x982ac3fffe7b183e_occupancy).
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: binary_sensor
+              device_class: motion
+            - domain: binary_sensor
+              device_class: occupancy
+            - domain: binary_sensor
+              device_class: presence
+    illuminance_sensor:
+      name: Illuminance Sensor (Optional)
+      description: >-
+        Optional light-level sensor (e.g. sensor.hallway_bthome_sensor_183e_light_level
+        or sensor.0x982ac3fffe7b183e_light_level). Only evaluated when all
+        lights are OFF; supports Shelly BTHome discrete light-level sensors
+        (0=dark, 1=twilight, 2=bright), Zigbee2MQTT categorical sensors
+        ('dark'/'twilight'/'bright'), and true lux (lx / device_class: illuminance)
+        sensors.
+      default: []
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+    light_level_mode:
+      name: Discrete Light-Level Activation Mode
+      description: >-
+        Applies when the selected sensor reports discrete tiers instead of lux
+        (Shelly BTHome 0=dark / 1=twilight / 2=bright, or Zigbee2MQTT
+        'dark' / 'twilight' / 'bright'). Ignored for true lux (lx) sensors.
+      default: "dark_only"
+      selector:
+        select:
+          options:
+            - label: "Dark only (0 / 'dark')"
+              value: "dark_only"
+            - label: "Dark or twilight (0, 1 / 'dark', 'twilight')"
+              value: "dark_or_twilight"
+    lux_threshold:
+      name: Maximum Ambient Lux for Auto-On
+      description: >-
+        Motion turns lights on only when illuminance is at or below this
+        threshold. Applies only to true lux (device_class: illuminance or
+        unit_of_measurement: lx) sensors and is ignored for discrete light-level
+        sensors.
+      default: 50
+      selector:
+        number:
+          min: 0
+          max: 1000
+          step: 5
+          unit_of_measurement: lx
+          mode: box
+    bypass_entities:
+      name: Bypass Entities (Optional)
+      description: >-
+        Optional input_boolean, switch, or binary_sensor entities that pause
+        automatic turn-off and auto-on while turned ON.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: input_boolean
+            - domain: switch
+            - domain: binary_sensor
+    day_hold_seconds:
+      name: Daytime Hold Duration (seconds)
+      description: >-
+        How long lights stay on after motion clears during daytime before the
+        dim warning begins.
+      selector:
+        number:
+          min: 5
+          max: 600
+          step: 5
+          unit_of_measurement: seconds
+          mode: box
+    night_hold_seconds:
+      name: Night Hold Duration (seconds)
+      description: >-
+        How long lights stay on after motion clears during night mode before
+        the dim warning begins.
+      selector:
+        number:
+          min: 5
+          max: 300
+          step: 5
+          unit_of_measurement: seconds
+          mode: box
+    grace_period_seconds:
+      name: Grace Period After Dimming (seconds)
+      description: >-
+        How long lights remain dimmed as a visual warning before turning off.
+        Wave/move or brighten a lamp during this window to recover. Set to 0 to
+        skip dimming and fade directly to off.
+      selector:
+        number:
+          min: 0
+          max: 180
+          step: 5
+          unit_of_measurement: seconds
+          mode: box
+    night_start_time:
+      name: Night Mode Start Time
+      description: Time when night mode begins.
+      default: "23:00:00"
+      selector:
+        time: {}
+    night_end_time:
+      name: Night Mode End Time
+      description: Time when night mode ends and daytime settings resume.
+      default: "06:30:00"
+      selector:
+        time: {}
+    day_brightness_pct:
+      name: Daytime Motion Brightness (%)
+      description: >-
+        Brightness set when motion turns lights on during daytime. Set to 0 to
+        omit brightness so Adaptive Lighting or Zigbee2MQTT restored level applies.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 100
+          unit_of_measurement: "%"
+          mode: slider
+    day_color_temp_kelvin:
+      name: Daytime Motion Color Temperature (Kelvin)
+      description: >-
+        Color temperature set when motion turns lights on during daytime. Set to
+        0 to let Adaptive Lighting manage color temperature.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 6500
+          step: 100
+          unit_of_measurement: K
+          mode: slider
+    night_brightness_pct:
+      name: Night Motion Brightness (%)
+      description: Brightness used when motion turns lights on during night mode.
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: "%"
+          mode: slider
+    night_color_temp_kelvin:
+      name: Night Motion Color Temperature (Kelvin)
+      description: >-
+        Color temperature used when motion turns lights on during night mode.
+        Set to 0 to leave color temperature unchanged.
+      default: 2200
+      selector:
+        number:
+          min: 0
+          max: 6500
+          step: 100
+          unit_of_measurement: K
+          mode: slider
+    dim_brightness_pct:
+      name: Warning Dim Level (%)
+      description: >-
+        Maximum brightness percentage during the grace warning stage (capped at
+        half of each lamp's pre-dim brightness).
+      default: 15
+      selector:
+        number:
+          min: 1
+          max: 50
+          unit_of_measurement: "%"
+          mode: slider
+    turn_on_transition_seconds:
+      name: Turn-On Transition (seconds)
+      description: Fade-in duration when motion turns lights on.
+      default: 1
+      selector:
+        number:
+          min: 0
+          max: 10
+          unit_of_measurement: seconds
+          mode: slider
+    dim_transition_seconds:
+      name: Warning Dim Transition (seconds)
+      description: Smooth fade-down duration when entering the grace warning stage.
+      default: 3
+      selector:
+        number:
+          min: 0
+          max: 15
+          unit_of_measurement: seconds
+          mode: slider
+    turn_off_transition_seconds:
+      name: Turn-Off Transition (seconds)
+      description: Soft fade-out duration when turning lights off after grace expires.
+      default: 2
+      selector:
+        number:
+          min: 0
+          max: 15
+          unit_of_measurement: seconds
+          mode: slider
+    manual_off_lockout_seconds:
+      name: Manual-Off Motion Lockout (seconds)
+      description: >-
+        Cooldown after manually turning all lights off (e.g. via Hue Dimmer) so
+        exit motion does not immediately turn them back on. Not applied after
+        automatic grace turn-off.
+      default: 10
+      selector:
+        number:
+          min: 0
+          max: 60
+          unit_of_measurement: seconds
+          mode: slider
+    enable_z2m_silent_reset:
+      name: Enable Silent Zigbee2MQTT Brightness Reset
+      description: >-
+        Silently resets each auto-turned-off Zigbee2MQTT lamp's stored level
+        while OFF so the next Hue Dimmer or switch press turns on cleanly without
+        staying at the dimmed warning level.
+      default: true
+      selector:
+        boolean: {}
+    restore_brightness_pct:
+      name: Silent Restored Brightness Level (%)
+      description: Brightness level silently restored to Zigbee2MQTT lamps while OFF.
+      default: 100
+      selector:
+        number:
+          min: 10
+          max: 100
+          unit_of_measurement: "%"
+          mode: slider
+
+mode: single
+max_exceeded: silent
+
+variables:
+  v_target_lights: !input target_lights
+  v_night_lights: !input night_lights
+  v_motion_sensors: !input motion_sensors
+  v_illuminance_sensor: !input illuminance_sensor
+  v_light_level_mode: !input light_level_mode
+  v_lux_threshold: !input lux_threshold
+  v_bypass_entities: !input bypass_entities
+  v_day_hold: !input day_hold_seconds
+  v_night_hold: !input night_hold_seconds
+  v_grace_seconds: !input grace_period_seconds
+  v_night_start: !input night_start_time
+  v_night_end: !input night_end_time
+  v_day_bri: !input day_brightness_pct
+  v_day_kelvin: !input day_color_temp_kelvin
+  v_night_bri: !input night_brightness_pct
+  v_night_kelvin: !input night_color_temp_kelvin
+  v_dim_pct: !input dim_brightness_pct
+  v_on_transition: !input turn_on_transition_seconds
+  v_dim_transition: !input dim_transition_seconds
+  v_off_transition: !input turn_off_transition_seconds
+  v_manual_off_lockout: !input manual_off_lockout_seconds
+  v_enable_z2m_reset: !input enable_z2m_silent_reset
+  v_restore_bri: !input restore_brightness_pct
+  all_lights: >-
+    {% set tl = [v_target_lights] if v_target_lights is string else (v_target_lights or []) %}
+    {% set nl = [v_night_lights] if v_night_lights is string else (v_night_lights or []) %}
+    {{ (tl + nl) | unique | list }}
+
+triggers:
+  # Trigger 1: Any selected motion/occupancy sensor transitions to ON
+  - trigger: state
+    entity_id: !input motion_sensors
+    to: "on"
+    id: motion_detected
+
+  # Trigger 2: Any managed hallway light turned ON manually or externally
+  - trigger: state
+    entity_id: !input target_lights
+    to: "on"
+    id: light_turned_on
+
+  # Trigger 3: Any managed hallway light turned OFF while automation was idle
+  - trigger: state
+    entity_id: !input target_lights
+    from: "on"
+    to: "off"
+    id: light_turned_off
+
+  # Trigger 4: Recover supervision if lights were left ON across HA restart
+  - trigger: homeassistant
+    event: start
+    id: ha_start
+
+actions:
+  # ===========================================================================
+  # Initial Dispatch
+  # ===========================================================================
+  - choose:
+      # Branch A: A managed light turned off while idle -> If all lights are now off, run manual-off lockout
+      - conditions:
+          - condition: trigger
+            id: light_turned_off
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+            then:
+              - if:
+                  - condition: template
+                    value_template: "{{ v_manual_off_lockout | int > 0 }}"
+                then:
+                  - wait_for_trigger:
+                      - trigger: state
+                        entity_id: !input target_lights
+                        to: "on"
+                    timeout:
+                      seconds: "{{ v_manual_off_lockout | int }}"
+                    continue_on_timeout: true
+              - if:
+                  - condition: template
+                    value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                then:
+                  - stop: "Manual-off lockout completed"
+
+      # Branch B: Home Assistant started -> Only enter lifecycle if a light is ON
+      - conditions:
+          - condition: trigger
+            id: ha_start
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+            then:
+              - stop: "No hallway lights on at Home Assistant startup"
+
+      # Branch C: Motion detected -> Turn on lights if all are OFF and gates pass
+      - conditions:
+          - condition: trigger
+            id: motion_detected
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+            then:
+              - variables:
+                  bypass_active: >-
+                    {{ v_bypass_entities not in ['', [], none]
+                       and (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count > 0) }}
+              - if:
+                  - condition: template
+                    value_template: "{{ bypass_active | bool(false) }}"
+                then:
+                  - stop: "Motion auto-on skipped (bypass active)"
+
+              - variables:
+                  is_dark_enough: >-
+                    {% if v_illuminance_sensor in ['', [], none] -%}
+                      true
+                    {%- else -%}
+                      {%- set s_id = v_illuminance_sensor[0] if (v_illuminance_sensor is sequence and v_illuminance_sensor is not string) else v_illuminance_sensor -%}
+                      {%- set raw = states(s_id) -%}
+                      {%- set dev_class = state_attr(s_id, 'device_class') | default('', true) | lower -%}
+                      {%- set unit = state_attr(s_id, 'unit_of_measurement') | default('', true) | lower -%}
+                      {%- set is_true_lux = (dev_class == 'illuminance') or (unit in ['lx', 'lux']) -%}
+                      {%- if raw in ['unknown', 'unavailable', 'none', ''] -%}
+                        true
+                      {%- elif is_true_lux and (raw | is_number) -%}
+                        {{ (raw | float) <= (v_lux_threshold | float) }}
+                      {%- elif raw | is_number -%}
+                        {%- set level_num = raw | int(-1) -%}
+                        {%- if v_light_level_mode == 'dark_or_twilight' -%}
+                          {{ level_num in [0, 1] }}
+                        {%- else -%}
+                          {{ level_num == 0 }}
+                        {%- endif -%}
+                      {%- else -%}
+                        {%- set level_str = raw | lower -%}
+                        {%- if v_light_level_mode == 'dark_or_twilight' -%}
+                          {{ level_str in ['dark', 'twilight'] }}
+                        {%- else -%}
+                          {{ level_str == 'dark' }}
+                        {%- endif -%}
+                      {%- endif -%}
+                    {%- endif %}
+              - if:
+                  - condition: template
+                    value_template: "{{ not (is_dark_enough | bool(true)) }}"
+                then:
+                  - stop: "Motion auto-on skipped (ambient light above threshold)"
+
+              - variables:
+                  is_night_now: >-
+                    {% set now_t = now().strftime('%H:%M:%S') %}
+                    {% set s = today_at(v_night_start).strftime('%H:%M:%S') %}
+                    {% set e = today_at(v_night_end).strftime('%H:%M:%S') %}
+                    {{ (now_t >= s or now_t < e) if s > e else (now_t >= s and now_t < e) }}
+                  lights_to_turn_on: >-
+                    {% if (is_night_now | bool(false)) and v_night_lights not in ['', [], none] %}
+                      {{ [v_night_lights] if v_night_lights is string else v_night_lights }}
+                    {% else %}
+                      {{ [v_target_lights] if v_target_lights is string else v_target_lights }}
+                    {% endif %}
+
+              - if:
+                  - condition: template
+                    value_template: "{{ lights_to_turn_on | count > 0 }}"
+                then:
+                  - if:
+                      - condition: template
+                        value_template: "{{ is_night_now | bool(false) }}"
+                    then:
+                      - if:
+                          - condition: template
+                            value_template: "{{ v_night_kelvin | int > 0 }}"
+                        then:
+                          - action: light.turn_on
+                            target:
+                              entity_id: "{{ lights_to_turn_on }}"
+                            data:
+                              brightness_pct: "{{ v_night_bri | int }}"
+                              color_temp_kelvin: "{{ v_night_kelvin | int }}"
+                              transition: "{{ v_on_transition | int }}"
+                        else:
+                          - action: light.turn_on
+                            target:
+                              entity_id: "{{ lights_to_turn_on }}"
+                            data:
+                              brightness_pct: "{{ v_night_bri | int }}"
+                              transition: "{{ v_on_transition | int }}"
+                    else:
+                      - choose:
+                          - conditions:
+                              - condition: template
+                                value_template: "{{ v_day_bri | int > 0 and v_day_kelvin | int > 0 }}"
+                            sequence:
+                              - action: light.turn_on
+                                target:
+                                  entity_id: "{{ lights_to_turn_on }}"
+                                data:
+                                  brightness_pct: "{{ v_day_bri | int }}"
+                                  color_temp_kelvin: "{{ v_day_kelvin | int }}"
+                                  transition: "{{ v_on_transition | int }}"
+                          - conditions:
+                              - condition: template
+                                value_template: "{{ v_day_bri | int > 0 }}"
+                            sequence:
+                              - action: light.turn_on
+                                target:
+                                  entity_id: "{{ lights_to_turn_on }}"
+                                data:
+                                  brightness_pct: "{{ v_day_bri | int }}"
+                                  transition: "{{ v_on_transition | int }}"
+                          - conditions:
+                              - condition: template
+                                value_template: "{{ v_day_kelvin | int > 0 }}"
+                            sequence:
+                              - action: light.turn_on
+                                target:
+                                  entity_id: "{{ lights_to_turn_on }}"
+                                data:
+                                  color_temp_kelvin: "{{ v_day_kelvin | int }}"
+                                  transition: "{{ v_on_transition | int }}"
+                        default:
+                          - action: light.turn_on
+                            target:
+                              entity_id: "{{ lights_to_turn_on }}"
+                            data:
+                              transition: "{{ v_on_transition | int }}"
+
+                  - wait_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
+                    timeout:
+                      seconds: 5
+                    continue_on_timeout: true
+
+  # ===========================================================================
+  # Unified Lifecycle Loop (runs while any managed light remains ON)
+  # ===========================================================================
+  - repeat:
+      while:
+        - condition: template
+          value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
+      sequence:
+        # --- Step 1: Pause while bypass is active ---
+        - wait_template: >-
+            {{
+              (v_bypass_entities in ['', [], none])
+              or (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count == 0)
+              or (expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0)
+            }}
+
+        - if:
+            - condition: template
+              value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+          then:
+            - if:
+                - condition: template
+                  value_template: "{{ v_manual_off_lockout | int > 0 }}"
+              then:
+                - wait_for_trigger:
+                    - trigger: state
+                      entity_id: !input target_lights
+                      to: "on"
+                  timeout:
+                    seconds: "{{ v_manual_off_lockout | int }}"
+                  continue_on_timeout: true
+            - if:
+                - condition: template
+                  value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+              then:
+                - stop: "Manual-off lockout completed"
+
+        # --- Step 2: Pause while motion/occupancy remains active ---
+        - wait_template: >-
+            {{
+              (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count == 0)
+              or (v_bypass_entities not in ['', [], none]
+                  and (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count > 0))
+              or (expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0)
+            }}
+
+        - if:
+            - condition: template
+              value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+          then:
+            - if:
+                - condition: template
+                  value_template: "{{ v_manual_off_lockout | int > 0 }}"
+              then:
+                - wait_for_trigger:
+                    - trigger: state
+                      entity_id: !input target_lights
+                      to: "on"
+                  timeout:
+                    seconds: "{{ v_manual_off_lockout | int }}"
+                  continue_on_timeout: true
+            - if:
+                - condition: template
+                  value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+              then:
+                - stop: "Manual-off lockout completed"
+
+        # --- Step 3: Interruptible inactivity countdown ---
+        - variables:
+            is_night_now: >-
+              {% set now_t = now().strftime('%H:%M:%S') %}
+              {% set s = today_at(v_night_start).strftime('%H:%M:%S') %}
+              {% set e = today_at(v_night_end).strftime('%H:%M:%S') %}
+              {{ (now_t >= s or now_t < e) if s > e else (now_t >= s and now_t < e) }}
+            hold_seconds: "{{ (v_night_hold if (is_night_now | bool(false)) else v_day_hold) | int }}"
+            can_countdown: >-
+              {{
+                (expand(all_lights) | selectattr('state', 'eq', 'on') | list | count > 0)
+                and (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count == 0)
+                and (v_bypass_entities in ['', [], none]
+                     or (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count == 0))
+              }}
+
+        - if:
+            - condition: template
+              value_template: "{{ can_countdown | bool(false) }}"
+          then:
+            - wait_for_trigger:
+                - trigger: state
+                  entity_id: !input target_lights
+                  from: "on"
+                  to: "off"
+                  id: light_off
+                - trigger: state
+                  entity_id: !input motion_sensors
+                  to: "on"
+                  id: motion_on
+                - trigger: state
+                  entity_id: !input target_lights
+                  to: "on"
+                  id: light_added
+                - trigger: template
+                  value_template: >-
+                    {{ v_bypass_entities not in ['', [], none]
+                       and (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count > 0) }}
+                  id: bypass_on
+              timeout:
+                seconds: "{{ hold_seconds | int }}"
+              continue_on_timeout: true
+
+            - if:
+                - condition: template
+                  value_template: "{{ wait.trigger is not none }}"
+              then:
+                - if:
+                    - condition: template
+                      value_template: "{{ wait.trigger.id == 'light_off' and (expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0) }}"
+                  then:
+                    - if:
+                        - condition: template
+                          value_template: "{{ v_manual_off_lockout | int > 0 }}"
+                      then:
+                        - wait_for_trigger:
+                            - trigger: state
+                              entity_id: !input target_lights
+                              to: "on"
+                          timeout:
+                            seconds: "{{ v_manual_off_lockout | int }}"
+                          continue_on_timeout: true
+                    - if:
+                        - condition: template
+                          value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                      then:
+                        - stop: "Manual-off lockout completed"
+              else:
+                # --- Step 4: Per-Lamp Snapshot, Warning Dim & Grace Period ---
+                - variables:
+                    dimmed_lights_snapshot: >-
+                      {% set ns = namespace(items=[]) %}
+                      {% for st in expand(all_lights) | selectattr('state', 'eq', 'on') %}
+                        {% set raw_bri = st.attributes.get('brightness') %}
+                        {% set pre_bri = (raw_bri | int(255)) if raw_bri is not none else 255 %}
+                        {% set pre_pct = ((pre_bri * 100) / 255) | round(0) | int %}
+                        {% set tgt_pct = [1, [v_dim_pct | int, (pre_pct / 2) | round(0) | int] | min] | max %}
+                        {% set tgt_bri = [1, ((tgt_pct * 255) / 100) | round(0) | int] | max %}
+                        {% set ns.items = ns.items + [{
+                          'entity_id': st.entity_id,
+                          'pre_bri': pre_bri,
+                          'tgt_pct': tgt_pct,
+                          'tgt_bri': tgt_bri
+                        }] %}
+                      {% endfor %}
+                      {{ ns.items }}
+                    lights_on_before_dim: "{{ dimmed_lights_snapshot | map(attribute='entity_id') | list }}"
+                    pre_dim_on_count: "{{ dimmed_lights_snapshot | count }}"
+
+                - if:
+                    - condition: template
+                      value_template: "{{ v_grace_seconds | int > 0 and pre_dim_on_count | int > 0 }}"
+                  then:
+                    - repeat:
+                        for_each: "{{ dimmed_lights_snapshot }}"
+                        sequence:
+                          - if:
+                              - condition: template
+                                value_template: "{{ is_state(repeat.item.entity_id, 'on') }}"
+                            then:
+                              - action: light.turn_on
+                                target:
+                                  entity_id: "{{ repeat.item.entity_id }}"
+                                data:
+                                  brightness_pct: "{{ repeat.item.tgt_pct | int }}"
+                                  transition: "{{ v_dim_transition | int }}"
+
+                    - choose:
+                        - conditions:
+                            - condition: template
+                              value_template: >-
+                                {{ (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0)
+                                   or (v_bypass_entities not in ['', [], none]
+                                       and (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count > 0)) }}
+                          sequence:
+                            - repeat:
+                                for_each: "{{ dimmed_lights_snapshot }}"
+                                sequence:
+                                  - if:
+                                      - condition: template
+                                        value_template: "{{ is_state(repeat.item.entity_id, 'on') }}"
+                                    then:
+                                      - action: light.turn_on
+                                        target:
+                                          entity_id: "{{ repeat.item.entity_id }}"
+                                        data:
+                                          brightness: "{{ repeat.item.pre_bri | int }}"
+                                          transition: 1
+                        - conditions:
+                            - condition: template
+                              value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                          sequence:
+                            - if:
+                                - condition: template
+                                  value_template: "{{ v_manual_off_lockout | int > 0 }}"
+                              then:
+                                - wait_for_trigger:
+                                    - trigger: state
+                                      entity_id: !input target_lights
+                                      to: "on"
+                                  timeout:
+                                    seconds: "{{ v_manual_off_lockout | int }}"
+                                  continue_on_timeout: true
+                            - if:
+                                - condition: template
+                                  value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                              then:
+                                - stop: "Manual-off lockout completed"
+                      default:
+                        # Sub-step 4a: Wait out dim transition before enabling manual_brighten detection
+                        - wait_for_trigger:
+                            - trigger: state
+                              entity_id: !input target_lights
+                              from: "on"
+                              to: "off"
+                              id: light_off
+                            - trigger: state
+                              entity_id: !input motion_sensors
+                              to: "on"
+                              id: motion_on
+                            - trigger: state
+                              entity_id: !input target_lights
+                              to: "on"
+                              id: light_added
+                            - trigger: template
+                              value_template: >-
+                                {{ v_bypass_entities not in ['', [], none]
+                                   and (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count > 0) }}
+                              id: bypass_on
+                          timeout:
+                            seconds: "{{ v_dim_transition | int }}"
+                          continue_on_timeout: true
+
+                        - choose:
+                            - conditions:
+                                - condition: template
+                                  value_template: "{{ wait.trigger is not none and wait.trigger.id == 'light_off' }}"
+                              sequence:
+                                - if:
+                                    - condition: template
+                                      value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                                  then:
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ v_manual_off_lockout | int > 0 }}"
+                                      then:
+                                        - wait_for_trigger:
+                                            - trigger: state
+                                              entity_id: !input target_lights
+                                              to: "on"
+                                          timeout:
+                                            seconds: "{{ v_manual_off_lockout | int }}"
+                                          continue_on_timeout: true
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                                      then:
+                                        - stop: "Manual-off lockout completed"
+                            - conditions:
+                                - condition: template
+                                  value_template: >-
+                                    {{ wait.trigger is not none
+                                       and wait.trigger.id in ['motion_on', 'bypass_on', 'light_added'] }}
+                              sequence:
+                                - repeat:
+                                    for_each: "{{ dimmed_lights_snapshot }}"
+                                    sequence:
+                                      - if:
+                                          - condition: template
+                                            value_template: "{{ is_state(repeat.item.entity_id, 'on') }}"
+                                        then:
+                                          - action: light.turn_on
+                                            target:
+                                              entity_id: "{{ repeat.item.entity_id }}"
+                                            data:
+                                              brightness: "{{ repeat.item.pre_bri | int }}"
+                                              transition: 1
+                          default:
+                            # Sub-step 4b: Grace hold wait (wave-to-recover or manual brighten)
+                            - choose:
+                                - conditions:
+                                    - condition: template
+                                      value_template: >-
+                                        {{ (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0)
+                                           or (v_bypass_entities not in ['', [], none]
+                                               and (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count > 0)) }}
+                                  sequence:
+                                    - repeat:
+                                        for_each: "{{ dimmed_lights_snapshot }}"
+                                        sequence:
+                                          - if:
+                                              - condition: template
+                                                value_template: "{{ is_state(repeat.item.entity_id, 'on') }}"
+                                            then:
+                                              - action: light.turn_on
+                                                target:
+                                                  entity_id: "{{ repeat.item.entity_id }}"
+                                                data:
+                                                  brightness: "{{ repeat.item.pre_bri | int }}"
+                                                  transition: 1
+                                - conditions:
+                                    - condition: template
+                                      value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                                  sequence:
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ v_manual_off_lockout | int > 0 }}"
+                                      then:
+                                        - wait_for_trigger:
+                                            - trigger: state
+                                              entity_id: !input target_lights
+                                              to: "on"
+                                          timeout:
+                                            seconds: "{{ v_manual_off_lockout | int }}"
+                                          continue_on_timeout: true
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                                      then:
+                                        - stop: "Manual-off lockout completed"
+                              default:
+                                - wait_for_trigger:
+                                    - trigger: state
+                                      entity_id: !input target_lights
+                                      from: "on"
+                                      to: "off"
+                                      id: light_off
+                                    - trigger: state
+                                      entity_id: !input motion_sensors
+                                      to: "on"
+                                      id: motion_on
+                                    - trigger: state
+                                      entity_id: !input target_lights
+                                      to: "on"
+                                      id: light_added
+                                    - trigger: template
+                                      value_template: >-
+                                        {{ v_bypass_entities not in ['', [], none]
+                                           and (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count > 0) }}
+                                      id: bypass_on
+                                    - trigger: template
+                                      value_template: >-
+                                        {% set ns = namespace(brightened=false) %}
+                                        {% for item in dimmed_lights_snapshot %}
+                                          {% set st = states[item.entity_id] %}
+                                          {% if st is not none and st.state == 'on' and (st.attributes.get('brightness') | int(0)) > (item.tgt_bri | int + 15) %}
+                                            {% set ns.brightened = true %}
+                                          {% endif %}
+                                        {% endfor %}
+                                        {{ ns.brightened }}
+                                      id: manual_brighten
+                                  timeout:
+                                    seconds: "{{ v_grace_seconds | int }}"
+                                  continue_on_timeout: true
+
+                                - choose:
+                                    - conditions:
+                                        - condition: template
+                                          value_template: "{{ wait.trigger is not none and wait.trigger.id == 'light_off' }}"
+                                      sequence:
+                                        - if:
+                                            - condition: template
+                                              value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                                          then:
+                                            - if:
+                                                - condition: template
+                                                  value_template: "{{ v_manual_off_lockout | int > 0 }}"
+                                              then:
+                                                - wait_for_trigger:
+                                                    - trigger: state
+                                                      entity_id: !input target_lights
+                                                      to: "on"
+                                                  timeout:
+                                                    seconds: "{{ v_manual_off_lockout | int }}"
+                                                  continue_on_timeout: true
+                                            - if:
+                                                - condition: template
+                                                  value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                                              then:
+                                                - stop: "Manual-off lockout completed"
+                                    - conditions:
+                                        - condition: template
+                                          value_template: >-
+                                            {{ wait.trigger is not none
+                                               and wait.trigger.id in ['motion_on', 'bypass_on', 'light_added'] }}
+                                      sequence:
+                                        - repeat:
+                                            for_each: "{{ dimmed_lights_snapshot }}"
+                                            sequence:
+                                              - if:
+                                                  - condition: template
+                                                    value_template: "{{ is_state(repeat.item.entity_id, 'on') }}"
+                                                then:
+                                                  - action: light.turn_on
+                                                    target:
+                                                      entity_id: "{{ repeat.item.entity_id }}"
+                                                    data:
+                                                      brightness: "{{ repeat.item.pre_bri | int }}"
+                                                      transition: 1
+                                    - conditions:
+                                        - condition: template
+                                          value_template: "{{ wait.trigger is not none and wait.trigger.id == 'manual_brighten' }}"
+                                      sequence: []
+                                  default:
+                                    # --- Step 5: Final Turn-Off, Interruptible Fade Wait & Silent Z2M Reset ---
+                                    - action: light.turn_off
+                                      target:
+                                        entity_id: "{{ lights_on_before_dim }}"
+                                      data:
+                                        transition: "{{ v_off_transition | int }}"
+
+                                    - wait_template: >-
+                                        {{
+                                          (expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0)
+                                          or (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0)
+                                          or (v_bypass_entities not in ['', [], none]
+                                              and (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count > 0))
+                                        }}
+                                      timeout:
+                                        seconds: "{{ (v_off_transition | int) + 5 }}"
+                                      continue_on_timeout: true
+
+                                    - if:
+                                        - condition: template
+                                          value_template: >-
+                                            {{ (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0)
+                                               or (v_bypass_entities not in ['', [], none]
+                                                   and (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count > 0)) }}
+                                      then:
+                                        - repeat:
+                                            for_each: "{{ dimmed_lights_snapshot }}"
+                                            sequence:
+                                              - action: light.turn_on
+                                                target:
+                                                  entity_id: "{{ repeat.item.entity_id }}"
+                                                data:
+                                                  brightness: "{{ repeat.item.pre_bri | int }}"
+                                                  transition: 1
+                                        - wait_template: "{{ expand(lights_on_before_dim) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
+                                          timeout:
+                                            seconds: 3
+                                          continue_on_timeout: true
+                                      else:
+                                        - if:
+                                            - condition: template
+                                              value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                                          then:
+                                            - wait_for_trigger:
+                                                - trigger: state
+                                                  entity_id: !input target_lights
+                                                  to: "on"
+                                                  id: any_light_on
+                                              timeout:
+                                                seconds: "{{ (v_off_transition | int) + 2 }}"
+                                              continue_on_timeout: true
+
+                                            - if:
+                                                - condition: template
+                                                  value_template: "{{ wait.trigger is none }}"
+                                              then:
+                                                - if:
+                                                    - condition: template
+                                                      value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                                                  then:
+                                                    - if:
+                                                        - condition: template
+                                                          value_template: "{{ v_enable_z2m_reset | bool(true) }}"
+                                                      then:
+                                                        - repeat:
+                                                            for_each: "{{ lights_on_before_dim }}"
+                                                            sequence:
+                                                              - variables:
+                                                                  z2m_topic: >-
+                                                                    {% set raw_ids = device_attr(repeat.item, 'identifiers') or [] %}
+                                                                    {% set z2m_ids = raw_ids | selectattr(0, 'eq', 'mqtt') | map(attribute=1) | select('match', '^zigbee2mqtt_') | list %}
+                                                                    {{ (z2m_ids[0] | replace('zigbee2mqtt_', 'zigbee2mqtt/') ~ '/set') if z2m_ids | length > 0 else '' }}
+                                                              - if:
+                                                                  - condition: template
+                                                                    value_template: "{{ z2m_topic != '' }}"
+                                                                then:
+                                                                  - action: mqtt.publish
+                                                                    data:
+                                                                      topic: "{{ z2m_topic }}"
+                                                                      payload: '{"level_config": {"execute_if_off": true} }'
+                                                                  - delay:
+                                                                      milliseconds: 250
+                                                                  - action: mqtt.publish
+                                                                    data:
+                                                                      topic: "{{ z2m_topic }}"
+                                                                      payload: >-
+                                                                        {"state": null, "brightness": {{ ((v_restore_bri | int) * 254 / 100) | round(0) | int }}}
+                                                    - if:
+                                                        - condition: template
+                                                          value_template: "{{ expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | selectattr('last_changed', 'ge', now() - timedelta(seconds=3)) | list | count > 0 }}"
+                                                      then:
+                                                        - action: light.turn_on
+                                                          target:
+                                                            entity_id: "{{ lights_on_before_dim }}"
+                                                          data:
+                                                            brightness_pct: "{{ v_restore_bri | int }}"
+                                                      else:
+                                                        - stop: "Grace auto-off completed"
+                  else:
+                    - if:
+                        - condition: template
+                          value_template: "{{ pre_dim_on_count | int > 0 }}"
+                      then:
+                        # --- Step 5 (No-Grace Path): Final Turn-Off, Interruptible Fade Wait & Silent Z2M Reset ---
+                        - action: light.turn_off
+                          target:
+                            entity_id: "{{ lights_on_before_dim }}"
+                          data:
+                            transition: "{{ v_off_transition | int }}"
+
+                        - wait_template: >-
+                            {{
+                              (expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0)
+                              or (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0)
+                              or (v_bypass_entities not in ['', [], none]
+                                  and (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count > 0))
+                            }}
+                          timeout:
+                            seconds: "{{ (v_off_transition | int) + 5 }}"
+                          continue_on_timeout: true
+
+                        - if:
+                            - condition: template
+                              value_template: >-
+                                {{ (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0)
+                                   or (v_bypass_entities not in ['', [], none]
+                                       and (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count > 0)) }}
+                          then:
+                            - repeat:
+                                for_each: "{{ dimmed_lights_snapshot }}"
+                                sequence:
+                                  - action: light.turn_on
+                                    target:
+                                      entity_id: "{{ repeat.item.entity_id }}"
+                                    data:
+                                      brightness: "{{ repeat.item.pre_bri | int }}"
+                                      transition: 1
+                            - wait_template: "{{ expand(lights_on_before_dim) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
+                              timeout:
+                                seconds: 3
+                              continue_on_timeout: true
+                          else:
+                            - if:
+                                - condition: template
+                                  value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                              then:
+                                - wait_for_trigger:
+                                    - trigger: state
+                                      entity_id: !input target_lights
+                                      to: "on"
+                                      id: any_light_on
+                                    - trigger: state
+                                      entity_id: !input motion_sensors
+                                      to: "on"
+                                      id: motion_on
+                                    - trigger: template
+                                      value_template: >-
+                                        {{ v_bypass_entities not in ['', [], none]
+                                           and (expand(v_bypass_entities) | selectattr('state', 'eq', 'on') | list | count > 0) }}
+                                      id: bypass_on
+                                  timeout:
+                                    seconds: "{{ (v_off_transition | int) + 2 }}"
+                                  continue_on_timeout: true
+
+                                - if:
+                                    - condition: template
+                                      value_template: "{{ wait.trigger is not none }}"
+                                  then:
+                                    - if:
+                                        - condition: template
+                                          value_template: >-
+                                            {{ wait.trigger.id in ['motion_on', 'bypass_on']
+                                               and (expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0) }}
+                                      then:
+                                        - repeat:
+                                            for_each: "{{ dimmed_lights_snapshot }}"
+                                            sequence:
+                                              - action: light.turn_on
+                                                target:
+                                                  entity_id: "{{ repeat.item.entity_id }}"
+                                                data:
+                                                  brightness: "{{ repeat.item.pre_bri | int }}"
+                                                  transition: 1
+                                        - wait_template: "{{ expand(lights_on_before_dim) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
+                                          timeout:
+                                            seconds: 3
+                                          continue_on_timeout: true
+                                  else:
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ expand(all_lights) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+                                      then:
+                                        - if:
+                                            - condition: template
+                                              value_template: "{{ v_enable_z2m_reset | bool(true) }}"
+                                          then:
+                                            - repeat:
+                                                for_each: "{{ lights_on_before_dim }}"
+                                                sequence:
+                                                  - variables:
+                                                      z2m_topic: >-
+                                                        {% set raw_ids = device_attr(repeat.item, 'identifiers') or [] %}
+                                                        {% set z2m_ids = raw_ids | selectattr(0, 'eq', 'mqtt') | map(attribute=1) | select('match', '^zigbee2mqtt_') | list %}
+                                                        {{ (z2m_ids[0] | replace('zigbee2mqtt_', 'zigbee2mqtt/') ~ '/set') if z2m_ids | length > 0 else '' }}
+                                                  - if:
+                                                      - condition: template
+                                                        value_template: "{{ z2m_topic != '' }}"
+                                                    then:
+                                                      - action: mqtt.publish
+                                                        data:
+                                                          topic: "{{ z2m_topic }}"
+                                                          payload: '{"level_config": {"execute_if_off": true} }'
+                                                      - delay:
+                                                          milliseconds: 250
+                                                      - action: mqtt.publish
+                                                        data:
+                                                          topic: "{{ z2m_topic }}"
+                                                          payload: >-
+                                                            {"state": null, "brightness": {{ ((v_restore_bri | int) * 254 / 100) | round(0) | int }}}
+                                        - stop: "Grace auto-off completed"

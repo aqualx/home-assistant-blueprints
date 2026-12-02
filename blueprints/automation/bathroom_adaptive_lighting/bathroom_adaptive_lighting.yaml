@@ -1,0 +1,864 @@
+blueprint:
+  name: "Bathroom Adaptive Lighting Sync & Safe Auto-Off (Motion, Dim Warning & Silent Z2M Reset)"
+  description: >-
+    Synchronizes secondary mirror light with primary Hue lamp (mirror stays off at night).
+    Supports optional Zigbee motion/occupancy sensors (pauses countdown while occupied,
+    resets timer on motion, restores brightness/mirror if motion occurs during dim warning,
+    and optionally turns lights on automatically as a nightlight or full-time).
+    Features a safe forgotten-light auto-off with shower humidity guard, gentle dim warning,
+    and a race-free Zigbee2MQTT silent brightness reset while OFF (no flash).
+  domain: automation
+  source_url: https://github.com/aqualx/home-assistant-blueprints/blob/main/blueprints/automation/bathroom_adaptive_lighting/bathroom_adaptive_lighting.yaml
+  input:
+    primary_light:
+      name: Primary Light
+      description: The main ceiling smart light (Philips Hue lamp, e.g. light.bathroom).
+      selector:
+        entity:
+          domain: light
+    secondary_light:
+      name: Secondary Light (Mirror / Accent) (Optional)
+      description: Optional mirror or accent light (e.g. light.bathroom_mirror) synced during daytime.
+      default: ""
+      selector:
+        entity:
+          domain: light
+    motion_sensors:
+      name: Motion / Occupancy Sensors (Optional)
+      description: >-
+        Optional occupancy/motion sensor(s) (e.g. binary_sensor.bathroom_occupancy).
+        Pauses timer while occupied, resets timer on motion, and recovers from dim warning.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: binary_sensor
+              device_class: occupancy
+            - domain: binary_sensor
+              device_class: motion
+            - domain: binary_sensor
+              device_class: presence
+    motion_turn_on_mode:
+      name: Motion Auto-On Mode
+      description: >-
+        Controls whether motion automatically turns lights on when entering an empty room.
+        Keep Disabled if using toggle switches; switch to Nightlight or Always for push buttons.
+      default: "disabled"
+      selector:
+        select:
+          options:
+            - label: "Disabled (timer reset & dim recovery only)"
+              value: "disabled"
+            - label: "Nightlight only (low warm light during night window)"
+              value: "night_only"
+            - label: "Always (full light by day, nightlight at night)"
+              value: "always"
+    nightlight_brightness_pct:
+      name: Nightlight Brightness (%)
+      description: Brightness used when motion auto-on triggers during night mode.
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 50
+          unit_of_measurement: "%"
+          mode: slider
+    nightlight_color_temp_kelvin:
+      name: Nightlight Color Temperature (Kelvin)
+      description: >-
+        Color temperature (Kelvin) used when motion auto-on triggers during night mode.
+        Set to 0 to leave the current color temperature unchanged.
+      default: 2200
+      selector:
+        number:
+          min: 0
+          max: 6500
+          step: 100
+          unit_of_measurement: "K"
+          mode: slider
+    humidity_sensor:
+      name: Humidity Sensor (Optional)
+      description: Optional relative humidity sensor used to delay turn-off during shower/bath.
+      default: ""
+      selector:
+        entity:
+          domain: sensor
+          device_class: humidity
+    humidity_derivative_sensor:
+      name: Humidity Derivative Sensor (Optional)
+      description: Derivative helper measuring rate of change of humidity (%/min).
+      default: ""
+      selector:
+        entity:
+          domain: sensor
+    night_start_time:
+      name: Night Mode Start Time
+      description: Time when night mode begins (mirror stays off, night delay & nightlight apply).
+      default: "23:00:00"
+      selector:
+        time: {}
+    night_end_time:
+      name: Night Mode End Time
+      description: Time when night mode ends (daytime mirror sync resumes).
+      default: "06:30:00"
+      selector:
+        time: {}
+    day_wait_before_dim:
+      name: Daytime Delay Before Dimming (seconds)
+      description: How long lights stay on after motion clears during the day before dimming.
+      default: 600
+      selector:
+        number:
+          min: 10
+          max: 10800
+          step: 10
+          unit_of_measurement: seconds
+          mode: slider
+    night_wait_before_dim:
+      name: Night Delay Before Dimming (seconds)
+      description: How long light stays on after motion clears at night before dimming.
+      default: 180
+      selector:
+        number:
+          min: 10
+          max: 3600
+          step: 10
+          unit_of_measurement: seconds
+          mode: slider
+    dim_brightness_pct:
+      name: Warning Dim Level (%)
+      description: Brightness percentage the primary light drops to during the warning stage.
+      default: 20
+      selector:
+        number:
+          min: 5
+          max: 50
+          unit_of_measurement: "%"
+          mode: slider
+    grace_period_after_dim:
+      name: Grace Period After Dimming Before Shutoff (seconds)
+      description: How long to stay dimmed before turning completely off.
+      default: 120
+      selector:
+        number:
+          min: 10
+          max: 3600
+          step: 10
+          unit_of_measurement: seconds
+          mode: slider
+    shower_humidity_threshold:
+      name: Shower Detection Humidity Threshold (%)
+      description: Humidity percentage above which turn-off is delayed.
+      default: 65
+      selector:
+        number:
+          min: 45
+          max: 90
+          unit_of_measurement: "%"
+          mode: slider
+    shower_max_delay:
+      name: Maximum Shower Extension Delay (seconds)
+      description: Maximum time to delay waiting for humidity to return to normal.
+      default: 3600
+      selector:
+        number:
+          min: 60
+          max: 10800
+          step: 60
+          unit_of_measurement: seconds
+          mode: slider
+    post_shower_buffer_seconds:
+      name: Post-Shower Buffer Delay (seconds)
+      description: Extra buffer after elevated shower humidity drops before warning dim.
+      default: 300
+      selector:
+        number:
+          min: 0
+          max: 1800
+          step: 30
+          unit_of_measurement: seconds
+          mode: slider
+    default_restore_brightness_pct:
+      name: Restored Brightness Level (%)
+      description: Brightness silently restored to the lamp via Zigbee2MQTT MQTT while OFF.
+      default: 100
+      selector:
+        number:
+          min: 50
+          max: 100
+          unit_of_measurement: "%"
+          mode: slider
+
+mode: single
+max_exceeded: silent
+
+trigger_variables:
+  tv_secondary_light: !input secondary_light
+  tv_motion_sensors: !input motion_sensors
+  tv_motion_turn_on_mode: !input motion_turn_on_mode
+
+variables:
+  v_primary_light: !input primary_light
+  v_secondary_light: !input secondary_light
+  has_secondary: "{{ v_secondary_light not in ['', [], none] }}"
+  v_motion_sensors: !input motion_sensors
+  v_motion_turn_on_mode: !input motion_turn_on_mode
+  v_nightlight_bri: !input nightlight_brightness_pct
+  v_nightlight_kelvin: !input nightlight_color_temp_kelvin
+  v_humidity_sensor: !input humidity_sensor
+  has_humidity: "{{ v_humidity_sensor not in ['', [], none] }}"
+  v_humidity_derivative: !input humidity_derivative_sensor
+  v_night_start: !input night_start_time
+  v_night_end: !input night_end_time
+  v_day_delay: !input day_wait_before_dim
+  v_night_delay: !input night_wait_before_dim
+  v_dim_pct: !input dim_brightness_pct
+  v_grace: !input grace_period_after_dim
+  v_shower_thresh: !input shower_humidity_threshold
+  v_shower_max_delay: !input shower_max_delay
+  v_post_shower_buffer: !input post_shower_buffer_seconds
+  v_restore_bri: !input default_restore_brightness_pct
+
+triggers:
+  # Trigger 1: Primary light turned ON (via wall switch/button or app)
+  - trigger: state
+    entity_id: !input primary_light
+    to: "on"
+    id: primary_turned_on
+
+  # Trigger 2: Primary light turned OFF when loop wasn't active (e.g. after HA restart)
+  - trigger: state
+    entity_id: !input primary_light
+    to: "off"
+    id: primary_turned_off
+
+  # Trigger 3: Secondary light turned ON manually (if configured)
+  - trigger: template
+    value_template: >-
+      {{ tv_secondary_light not in ['', [], none]
+         and is_state(tv_secondary_light, 'on') }}
+    id: secondary_turned_on
+
+  # Trigger 4: Motion detected while lights are idle (does NOT check light state in trigger
+  # to avoid self-retriggering when user turns lights off while PIR occupancy is still 'on')
+  - trigger: template
+    value_template: >-
+      {{ tv_motion_turn_on_mode != 'disabled'
+         and tv_motion_sensors not in ['', [], none]
+         and (expand(tv_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0) }}
+    id: motion_detected
+
+actions:
+  # ===========================================================================
+  # Initial Dispatch
+  # ===========================================================================
+  - choose:
+      # Branch A: Primary light turned OFF while automation was idle -> Sync off mirror
+      - conditions:
+          - condition: trigger
+            id: primary_turned_off
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+            then:
+              - action: light.turn_off
+                target:
+                  entity_id: "{{ v_secondary_light }}"
+          - stop: "Primary light turned off manually"
+
+      # Branch B: Motion detected -> Optional auto-on (Nightlight or Full-time)
+      - conditions:
+          - condition: trigger
+            id: motion_detected
+        sequence:
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ v_motion_turn_on_mode != 'disabled'
+                     and is_state(v_primary_light, 'off')
+                     and (not has_secondary or is_state(v_secondary_light, 'off'))
+                     and states[v_primary_light] is not none
+                     and (now() - states[v_primary_light].last_changed).total_seconds() > 5 }}
+            then:
+              - if:
+                  - condition: time
+                    after: !input night_start_time
+                    before: !input night_end_time
+                then:
+                  - if:
+                      - condition: template
+                        value_template: "{{ v_nightlight_kelvin | int > 0 }}"
+                    then:
+                      - action: light.turn_on
+                        target:
+                          entity_id: !input primary_light
+                        data:
+                          brightness_pct: "{{ v_nightlight_bri | int }}"
+                          color_temp_kelvin: "{{ v_nightlight_kelvin | int }}"
+                          transition: 1
+                    else:
+                      - action: light.turn_on
+                        target:
+                          entity_id: !input primary_light
+                        data:
+                          brightness_pct: "{{ v_nightlight_bri | int }}"
+                          transition: 1
+                  - wait_template: "{{ is_state(v_primary_light, 'on') }}"
+                    timeout:
+                      seconds: 5
+                    continue_on_timeout: true
+                else:
+                  - if:
+                      - condition: template
+                        value_template: "{{ v_motion_turn_on_mode == 'always' }}"
+                    then:
+                      - action: light.turn_on
+                        target:
+                          entity_id: !input primary_light
+                      - if:
+                          - condition: template
+                            value_template: "{{ has_secondary and is_state(v_secondary_light, 'off') }}"
+                        then:
+                          - action: light.turn_on
+                            target:
+                              entity_id: "{{ v_secondary_light }}"
+                      - wait_template: "{{ is_state(v_primary_light, 'on') or (has_secondary and is_state(v_secondary_light, 'on')) }}"
+                        timeout:
+                          seconds: 5
+                        continue_on_timeout: true
+                    else:
+                      - stop: "Motion auto-on is nightlight-only during daytime"
+            else:
+              - stop: "Motion auto-on ignored (lights already on or post-off lockout)"
+
+      # Branch C: Light turned ON manually -> Daytime Mirror Sync
+      - conditions:
+          - condition: trigger
+            id:
+              - primary_turned_on
+              - secondary_turned_on
+        sequence:
+          - if:
+              - condition: trigger
+                id: primary_turned_on
+              - condition: time
+                after: !input night_end_time
+                before: !input night_start_time
+              - condition: template
+                value_template: "{{ has_secondary and is_state(v_secondary_light, 'off') }}"
+            then:
+              - action: light.turn_on
+                target:
+                  entity_id: "{{ v_secondary_light }}"
+
+  # ===========================================================================
+  # Unified Lifecycle Loop (runs while any controlled light remains ON)
+  # ===========================================================================
+  - repeat:
+      while:
+        - condition: template
+          value_template: "{{ is_state(v_primary_light, 'on') or (has_secondary and is_state(v_secondary_light, 'on')) }}"
+      sequence:
+        # --- Step 1: Snapshot iteration state & active timeout ---
+        - variables:
+            primary_was_on: "{{ is_state(v_primary_light, 'on') }}"
+            is_night_now: >-
+              {% set now_t = now().strftime('%H:%M:%S') %}
+              {% set s = today_at(v_night_start).strftime('%H:%M:%S') %}
+              {% set e = today_at(v_night_end).strftime('%H:%M:%S') %}
+              {{ (now_t >= s or now_t < e) if s > e else (now_t >= s and now_t < e) }}
+            inactivity_seconds: "{{ (v_night_delay if is_night_now else v_day_delay) | int }}"
+
+        # --- Step 2: Pause countdown while motion/occupancy remains active ---
+        - wait_template: >-
+            {{
+              (v_motion_sensors in ['', [], none])
+              or (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count == 0)
+              or (primary_was_on and is_state(v_primary_light, 'off'))
+              or (not primary_was_on and is_state(v_primary_light, 'on'))
+              or (is_state(v_primary_light, 'off') and (not has_secondary or is_state(v_secondary_light, 'off')))
+            }}
+
+        # Check immediate manual shutoffs during occupancy wait
+        - if:
+            - condition: template
+              value_template: "{{ primary_was_on and is_state(v_primary_light, 'off') }}"
+          then:
+            - if:
+                - condition: template
+                  value_template: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+              then:
+                - action: light.turn_off
+                  target:
+                    entity_id: "{{ v_secondary_light }}"
+            - stop: "Primary light turned off manually"
+
+        - if:
+            - condition: template
+              value_template: "{{ is_state(v_primary_light, 'off') and (not has_secondary or is_state(v_secondary_light, 'off')) }}"
+          then:
+            - stop: "All lights turned off manually"
+
+        # If secondary was on alone and primary just turned on, sync and re-snapshot
+        - variables:
+            primary_just_joined: "{{ not primary_was_on and is_state(v_primary_light, 'on') }}"
+
+        - if:
+            - condition: template
+              value_template: "{{ primary_just_joined }}"
+          then:
+            - if:
+                - condition: time
+                  after: !input night_end_time
+                  before: !input night_start_time
+                - condition: template
+                  value_template: "{{ has_secondary and is_state(v_secondary_light, 'off') }}"
+              then:
+                - action: light.turn_on
+                  target:
+                    entity_id: "{{ v_secondary_light }}"
+
+        # --- Step 3: Interruptible inactivity countdown ---
+        - if:
+            - condition: template
+              value_template: "{{ not primary_just_joined }}"
+          then:
+            - wait_for_trigger:
+                - trigger: state
+                  entity_id: !input primary_light
+                  from: "on"
+                  to: "off"
+                  id: primary_off
+                - trigger: template
+                  value_template: "{{ is_state(v_primary_light, 'off') and (not has_secondary or is_state(v_secondary_light, 'off')) }}"
+                  id: all_off
+                - trigger: template
+                  value_template: >-
+                    {{ v_motion_sensors not in ['', [], none]
+                       and (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0) }}
+                  id: motion_on
+                - trigger: state
+                  entity_id: !input primary_light
+                  to: "on"
+                  id: primary_on
+                - trigger: template
+                  value_template: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+                  id: secondary_on
+              timeout:
+                seconds: "{{ inactivity_seconds | int }}"
+              continue_on_timeout: true
+
+            - if:
+                - condition: template
+                  value_template: "{{ wait.trigger is not none }}"
+              then:
+                - choose:
+                    - conditions:
+                        - condition: template
+                          value_template: "{{ wait.trigger.id == 'primary_off' }}"
+                      sequence:
+                        - if:
+                            - condition: template
+                              value_template: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+                          then:
+                            - action: light.turn_off
+                              target:
+                                entity_id: "{{ v_secondary_light }}"
+                        - stop: "Primary light turned off manually"
+                    - conditions:
+                        - condition: template
+                          value_template: "{{ wait.trigger.id == 'all_off' }}"
+                      sequence:
+                        - stop: "All lights turned off manually"
+                    - conditions:
+                        - condition: template
+                          value_template: "{{ wait.trigger.id == 'primary_on' }}"
+                      sequence:
+                        - if:
+                            - condition: time
+                              after: !input night_end_time
+                              before: !input night_start_time
+                            - condition: template
+                              value_template: "{{ has_secondary and is_state(v_secondary_light, 'off') }}"
+                          then:
+                            - action: light.turn_on
+                              target:
+                                entity_id: "{{ v_secondary_light }}"
+
+            # --- Step 4: Humidity / Shower Guard & Conditional Post-Shower Buffer ---
+            - if:
+                - condition: template
+                  value_template: "{{ wait.trigger is none }}"
+              then:
+                - variables:
+                    humidity_was_high: >-
+                      {{ (has_humidity and states(v_humidity_sensor) | float(0) >= (v_shower_thresh | float))
+                         or (v_humidity_derivative not in ['', [], none]
+                             and states(v_humidity_derivative) | float(0) >= 0.8) }}
+
+                - if:
+                    - condition: template
+                      value_template: "{{ humidity_was_high }}"
+                  then:
+                    - wait_template: >-
+                        {{
+                          ((not has_humidity or states(v_humidity_sensor) | float(0) < (v_shower_thresh | float))
+                           and (v_humidity_derivative in ['', [], none] or states(v_humidity_derivative) | float(0) < 0.8))
+                          or (v_motion_sensors not in ['', [], none]
+                              and (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0))
+                          or (primary_was_on and is_state(v_primary_light, 'off'))
+                          or (is_state(v_primary_light, 'off') and (not has_secondary or is_state(v_secondary_light, 'off')))
+                        }}
+                      timeout:
+                        seconds: "{{ v_shower_max_delay | int }}"
+                      continue_on_timeout: true
+
+                    - if:
+                        - condition: template
+                          value_template: "{{ primary_was_on and is_state(v_primary_light, 'off') }}"
+                      then:
+                        - if:
+                            - condition: template
+                              value_template: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+                          then:
+                            - action: light.turn_off
+                              target:
+                                entity_id: "{{ v_secondary_light }}"
+                        - stop: "Primary light turned off manually"
+
+                    - if:
+                        - condition: template
+                          value_template: "{{ is_state(v_primary_light, 'off') and (not has_secondary or is_state(v_secondary_light, 'off')) }}"
+                      then:
+                        - stop: "All lights turned off manually"
+
+                - variables:
+                    motion_active_now: >-
+                      {{ v_motion_sensors not in ['', [], none]
+                         and (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0) }}
+
+                - if:
+                    - condition: template
+                      value_template: "{{ not motion_active_now }}"
+                  then:
+                    - wait_for_trigger:
+                        - trigger: state
+                          entity_id: !input primary_light
+                          from: "on"
+                          to: "off"
+                          id: primary_off
+                        - trigger: template
+                          value_template: "{{ is_state(v_primary_light, 'off') and (not has_secondary or is_state(v_secondary_light, 'off')) }}"
+                          id: all_off
+                        - trigger: template
+                          value_template: >-
+                            {{ v_motion_sensors not in ['', [], none]
+                               and (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0) }}
+                          id: motion_on
+                        - trigger: state
+                          entity_id: !input primary_light
+                          to: "on"
+                          id: primary_on
+                        - trigger: template
+                          value_template: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+                          id: secondary_on
+                      timeout:
+                        seconds: "{{ (v_post_shower_buffer | int) if humidity_was_high else 0 }}"
+                      continue_on_timeout: true
+
+                    - if:
+                        - condition: template
+                          value_template: "{{ wait.trigger is not none }}"
+                      then:
+                        - choose:
+                            - conditions:
+                                - condition: template
+                                  value_template: "{{ wait.trigger.id == 'primary_off' }}"
+                              sequence:
+                                - if:
+                                    - condition: template
+                                      value_template: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+                                  then:
+                                    - action: light.turn_off
+                                      target:
+                                        entity_id: "{{ v_secondary_light }}"
+                                - stop: "Primary light turned off manually"
+                            - conditions:
+                                - condition: template
+                                  value_template: "{{ wait.trigger.id == 'all_off' }}"
+                              sequence:
+                                - stop: "All lights turned off manually"
+                            - conditions:
+                                - condition: template
+                                  value_template: "{{ wait.trigger.id == 'primary_on' }}"
+                              sequence:
+                                - if:
+                                    - condition: time
+                                      after: !input night_end_time
+                                      before: !input night_start_time
+                                    - condition: template
+                                      value_template: "{{ has_secondary and is_state(v_secondary_light, 'off') }}"
+                                  then:
+                                    - action: light.turn_on
+                                      target:
+                                        entity_id: "{{ v_secondary_light }}"
+
+                    # --- Step 5: Warning Stage & Wave-to-Recover Grace Period ---
+                    - if:
+                        - condition: template
+                          value_template: "{{ wait.trigger is none }}"
+                      then:
+                        - variables:
+                            mirror_was_on: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+                            pre_dim_brightness: "{{ state_attr(v_primary_light, 'brightness') | int(255) }}"
+                            pre_dim_bri_pct: "{{ ((pre_dim_brightness | int * 100) / 255) | round(0) | int }}"
+                            target_dim_pct: "{{ [1, [v_dim_pct | int, (pre_dim_bri_pct | int / 2) | round(0) | int] | min] | max }}"
+
+                        - if:
+                            - condition: template
+                              value_template: "{{ mirror_was_on }}"
+                          then:
+                            - action: light.turn_off
+                              target:
+                                entity_id: "{{ v_secondary_light }}"
+
+                        - if:
+                            - condition: template
+                              value_template: "{{ is_state(v_primary_light, 'off') }}"
+                          then:
+                            - stop: "Secondary light auto-off completed"
+
+                        - action: light.turn_on
+                          target:
+                            entity_id: !input primary_light
+                          data:
+                            brightness_pct: "{{ target_dim_pct | int }}"
+                            transition: 5
+
+                        # Guard against motion arriving during dim command
+                        - if:
+                            - condition: template
+                              value_template: >-
+                                {{ v_motion_sensors not in ['', [], none]
+                                   and (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0) }}
+                          then:
+                            - if:
+                                - condition: template
+                                  value_template: "{{ is_state(v_primary_light, 'on') }}"
+                              then:
+                                - action: light.turn_on
+                                  target:
+                                    entity_id: !input primary_light
+                                  data:
+                                    brightness: "{{ pre_dim_brightness | int }}"
+                                    transition: 1
+                            - if:
+                                - condition: template
+                                  value_template: "{{ has_secondary and mirror_was_on and is_state(v_secondary_light, 'off') }}"
+                                - condition: time
+                                  after: !input night_end_time
+                                  before: !input night_start_time
+                              then:
+                                - action: light.turn_on
+                                  target:
+                                    entity_id: "{{ v_secondary_light }}"
+                          else:
+                            - wait_for_trigger:
+                                - trigger: state
+                                  entity_id: !input primary_light
+                                  from: "on"
+                                  to: "off"
+                                  id: primary_off
+                                - trigger: template
+                                  value_template: "{{ is_state(v_primary_light, 'off') and (not has_secondary or is_state(v_secondary_light, 'off')) }}"
+                                  id: all_off
+                                - trigger: template
+                                  value_template: >-
+                                    {{ v_motion_sensors not in ['', [], none]
+                                       and (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0) }}
+                                  id: motion_on
+                                - trigger: state
+                                  entity_id: !input primary_light
+                                  to: "on"
+                                  id: primary_on
+                                - trigger: template
+                                  value_template: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+                                  id: secondary_on
+                              timeout:
+                                seconds: "{{ v_grace | int }}"
+                              continue_on_timeout: true
+
+                            - choose:
+                                - conditions:
+                                    - condition: template
+                                      value_template: "{{ wait.trigger is not none and wait.trigger.id == 'primary_off' }}"
+                                  sequence:
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+                                      then:
+                                        - action: light.turn_off
+                                          target:
+                                            entity_id: "{{ v_secondary_light }}"
+                                    - stop: "Primary light turned off manually"
+
+                                - conditions:
+                                    - condition: template
+                                      value_template: "{{ wait.trigger is not none and wait.trigger.id == 'all_off' }}"
+                                  sequence:
+                                    - stop: "All lights turned off manually"
+
+                                - conditions:
+                                    - condition: template
+                                      value_template: >-
+                                        {{ wait.trigger is not none
+                                           and wait.trigger.id in ['motion_on', 'primary_on', 'secondary_on'] }}
+                                  sequence:
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ is_state(v_primary_light, 'on') }}"
+                                      then:
+                                        - action: light.turn_on
+                                          target:
+                                            entity_id: !input primary_light
+                                          data:
+                                            brightness: "{{ pre_dim_brightness | int }}"
+                                            transition: 1
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ has_secondary and mirror_was_on and is_state(v_secondary_light, 'off') }}"
+                                        - condition: time
+                                          after: !input night_end_time
+                                          before: !input night_start_time
+                                      then:
+                                        - action: light.turn_on
+                                          target:
+                                            entity_id: "{{ v_secondary_light }}"
+                              default:
+                                # Final shower check before shutting off
+                                - if:
+                                    - condition: template
+                                      value_template: >-
+                                        {{ (has_humidity and states(v_humidity_sensor) | float(0) >= (v_shower_thresh | float))
+                                           or (v_humidity_derivative not in ['', [], none]
+                                               and states(v_humidity_derivative) | float(0) >= 0.8) }}
+                                  then:
+                                    - wait_template: >-
+                                        {{
+                                          ((not has_humidity or states(v_humidity_sensor) | float(0) < (v_shower_thresh | float))
+                                           and (v_humidity_derivative in ['', [], none] or states(v_humidity_derivative) | float(0) < 0.8))
+                                          or (v_motion_sensors not in ['', [], none]
+                                              and (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0))
+                                          or is_state(v_primary_light, 'off')
+                                          or (is_state(v_primary_light, 'off') and (not has_secondary or is_state(v_secondary_light, 'off')))
+                                        }}
+                                      timeout:
+                                        seconds: "{{ v_shower_max_delay | int }}"
+                                      continue_on_timeout: true
+
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ is_state(v_primary_light, 'off') }}"
+                                      then:
+                                        - if:
+                                            - condition: template
+                                              value_template: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+                                          then:
+                                            - action: light.turn_off
+                                              target:
+                                                entity_id: "{{ v_secondary_light }}"
+                                        - stop: "Primary light turned off manually"
+
+                                - if:
+                                    - condition: template
+                                      value_template: >-
+                                        {{ v_motion_sensors not in ['', [], none]
+                                           and (expand(v_motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0) }}
+                                  then:
+                                    # Wave-to-Recover if motion resumed during final shower wait
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ is_state(v_primary_light, 'on') }}"
+                                      then:
+                                        - action: light.turn_on
+                                          target:
+                                            entity_id: !input primary_light
+                                          data:
+                                            brightness: "{{ pre_dim_brightness | int }}"
+                                            transition: 1
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ has_secondary and mirror_was_on and is_state(v_secondary_light, 'off') }}"
+                                        - condition: time
+                                          after: !input night_end_time
+                                          before: !input night_start_time
+                                      then:
+                                        - action: light.turn_on
+                                          target:
+                                            entity_id: "{{ v_secondary_light }}"
+                                  else:
+                                    # --- Step 6: Final Shutoff & Race-Free Silent Z2M Brightness Reset ---
+                                    - action: light.turn_off
+                                      target:
+                                        entity_id: !input primary_light
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+                                      then:
+                                        - action: light.turn_off
+                                          target:
+                                            entity_id: "{{ v_secondary_light }}"
+
+                                    - wait_template: "{{ is_state(v_primary_light, 'off') }}"
+                                      timeout:
+                                        seconds: 3
+                                      continue_on_timeout: true
+
+                                    - wait_for_trigger:
+                                        - trigger: state
+                                          entity_id: !input primary_light
+                                          to: "on"
+                                        - trigger: template
+                                          value_template: "{{ has_secondary and is_state(v_secondary_light, 'on') }}"
+                                      timeout:
+                                        seconds: 1
+                                      continue_on_timeout: true
+
+                                    - if:
+                                        - condition: template
+                                          value_template: "{{ wait.trigger is none and is_state(v_primary_light, 'off') }}"
+                                      then:
+                                        - variables:
+                                            z2m_topic: >-
+                                              {% set raw_ids = device_attr(v_primary_light, 'identifiers') or [] %}
+                                              {% set z2m_ids = raw_ids | selectattr(0, 'eq', 'mqtt') | map(attribute=1) | select('match', '^zigbee2mqtt_') | list %}
+                                              {{ (z2m_ids[0] | replace('zigbee2mqtt_', 'zigbee2mqtt/') ~ '/set') if z2m_ids | length > 0 else '' }}
+                                        - if:
+                                            - condition: template
+                                              value_template: "{{ z2m_topic != '' }}"
+                                          then:
+                                            - action: mqtt.publish
+                                              data:
+                                                topic: "{{ z2m_topic }}"
+                                                payload: '{"level_config": {"execute_if_off": true} }'
+                                            - delay:
+                                                milliseconds: 250
+                                            - action: mqtt.publish
+                                              data:
+                                                topic: "{{ z2m_topic }}"
+                                                payload: >-
+                                                  {"state": null, "brightness": {{ ((v_restore_bri | int) * 254 / 100) | round(0) | int }}}
+                                        - stop: "Safe auto-off completed"
+                                      else:
+                                        - if:
+                                            - condition: template
+                                              value_template: "{{ has_secondary and is_state(v_primary_light, 'on') and is_state(v_secondary_light, 'off') }}"
+                                            - condition: time
+                                              after: !input night_end_time
+                                              before: !input night_start_time
+                                          then:
+                                            - action: light.turn_on
+                                              target:
+                                                entity_id: "{{ v_secondary_light }}"

@@ -1,0 +1,8 @@
+# Local agent and personal automation files (not part of the public blueprints repo)
+.agents/
+AGENTS.md
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/

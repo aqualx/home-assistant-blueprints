@@ -1,0 +1,23 @@
+name: YAML Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  yamllint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint blueprints
+        uses: ibiqlik/action-yamllint@v3
+        with:
+          file_or_dir: blueprints/
+          config_data: |
+            extends: default
+            rules:
+              line-length: disable
+              document-start: disable
+              truthy:
+                allowed-values: ['true', 'false', 'on', 'off']
